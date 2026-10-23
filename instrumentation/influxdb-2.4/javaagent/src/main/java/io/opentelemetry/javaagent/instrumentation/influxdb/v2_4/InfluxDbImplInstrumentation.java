@@ -5,7 +5,6 @@
 
 package io.opentelemetry.javaagent.instrumentation.influxdb.v2_4;
 
-import static io.opentelemetry.javaagent.bootstrap.Java8BytecodeBridge.currentContext;
 import static io.opentelemetry.javaagent.instrumentation.influxdb.v2_4.InfluxDbSingletons.queryInstrumenter;
 import static io.opentelemetry.javaagent.instrumentation.influxdb.v2_4.InfluxDbSingletons.requestInstrumenter;
 import static net.bytebuddy.matcher.ElementMatchers.isEnum;
@@ -18,6 +17,7 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.javaagent.bootstrap.CallDepth;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeTransformer;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.description.type.TypeDescription;
@@ -58,7 +58,7 @@ class InfluxDbImplInstrumentation implements TypeInstrumentation {
                             .and(takesArgument(0, String.class))
                             .and(takesArgument(1, String.class))
                             .and(takesArgument(2, isEnum()))
-                            .and(takesArgument(3, named("java.util.concurrent.TimeUnit"))))),
+                            .and(takesArgument(3, TimeUnit.class)))),
         getClass().getName() + "$InfluxDbModifyAdvice");
     transformer.applyAdviceToMethod(
         namedOneOf("createDatabase", "deleteDatabase"),
@@ -82,7 +82,7 @@ class InfluxDbImplInstrumentation implements TypeInstrumentation {
       if (query == null) {
         return null;
       }
-      Context parentContext = currentContext();
+      Context parentContext = Context.current();
 
       HttpUrl httpUrl = retrofit.baseUrl();
       InfluxDbQuery influxDbQuery =
@@ -133,7 +133,7 @@ class InfluxDbImplInstrumentation implements TypeInstrumentation {
         return null;
       }
 
-      Context parentContext = currentContext();
+      Context parentContext = Context.current();
 
       HttpUrl httpUrl = retrofit.baseUrl();
       String database =
