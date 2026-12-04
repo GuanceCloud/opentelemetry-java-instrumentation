@@ -209,47 +209,41 @@ public void transform(TypeTransformer transformer) {
         .and(takesArguments(2))
         .and(takesArgument(0, String.class))
         .and(takesArgument(1, named("org.my.library.MyLibraryClass"))),
-    this.getClass().getName() + "$MethodAdvice");
+    getClass().getName() + "$MethodAdvice");
 }
 ```
 
 For matching built-in Java types you can use the `takesArgument(0, String.class)` form. Classes
 originating from the instrumented library need to be matched using the `named()` matcher.
 
-Implementations of `TypeInstrumentation` often embed advice classes as static inner
+Implementations of `TypeInstrumentation` often embed advice classes as static nested
 classes. These classes are referred to by name when applying advice classes to methods in
 the `transform()` method.
 
-> You might have noticed in the example above that the advice class is being referenced as follows:
->
-> ```java
-> this.getClass().getName() + "$MethodAdvice"
-> ```
->
-> Referring to the inner class and calling `getName()` would be easier to read and understand,
-> but note that this is intentional and should be maintained. Instrumentation modules are loaded
-> by the agent's class loader, and this string concatenation is an optimization that prevents
-> the actual advice class from being loaded into the agent's class loader.
+> The example builds the binary name of advice nested directly in the runtime instrumentation
+> class. Using the advice class literal instead would load the advice in the agent's class
+> loader, which may not see the application types the advice references.
 
 ## Use advice classes to write instrumentation code
 
-## Non-inlined instrumentation
-
-Non-inlined (indy) advice is the repository default. In production javaagent modules, explicitly set
-`inline = false` on every `@Advice.OnMethodEnter` and `@Advice.OnMethodExit` annotation. The only
-exceptions are `instrumentation/internal/internal-class-loader` and
+In production javaagent modules, explicitly set `inline = false` on every
+`@Advice.OnMethodEnter` and `@Advice.OnMethodExit` method. The only exceptions are
+`instrumentation/internal/internal-class-loader` and
 `instrumentation/internal/internal-lambda`.
 
-The `inline` attribute defaults to `true`, which copies advice code into the instrumented method.
-Set `inline = false` to load advice as regular classes and use indy instrumentation.
+Byte Buddy's `inline` attribute defaults to `true`, which copies advice code into the instrumented
+method.
 
-With indy, advice classes are loaded alongside all helper classes
-into a special `InstrumentationModuleClassloader`, which sees the classes from both the instrumented
-application classloader and the agent classloader.
-The instrumented classes call the advice classes residing in the `InstrumentationModuleClassloader` via
-invokedynamic bytecode instructions.
+These exceptions use inlined advice. Static interface calls from it cannot be copied into pre-Java-8
+class files, so call them through a Java-8-compiled helper.
 
-Using indy instrumentation has these advantages:
+By default, the agent loads advice into a special `InstrumentationModuleClassLoader`,
+which can see classes from both the instrumented application classloader and the agent classloader.
+Helper placement is a separate choice: helpers can be loaded in that isolated classloader or
+injected into the instrumented classloader. Instrumented classes call advice in the isolated
+classloader via invokedynamic bytecode instructions.
+
+When advice is loaded in isolation, this has several advantages:
 
 - allows instrumentation to have breakpoints set in them and be debugged using standard debugging techniques.
 - provides clean isolation of instrumentation advice from the application and other instrumentations
@@ -257,9 +251,9 @@ Using indy instrumentation has these advantages:
 - advice classes have access to agent code so communicating between advice and agent does not need an api in boot loader
 - advice classes code does not require to be compatible with instrumented class, for example we can call a static interface method in advice when instrumented class is compiled for Java 7 or older.
 
-Advice classes and their static entry points must remain public for indy method-handle dispatch.
+Advice classes and their static entry points must remain public for invokedynamic method-handle dispatch.
 Ordinary helper methods may be private when their callers and classloader boundaries permit it;
-non-inlined advice may also use lambdas.
+advice loaded separately may also use lambdas.
 
 ### Shared classes and common classloader
 
@@ -303,12 +297,8 @@ caught and handled by the javaagent's exception handler, which logs unexpected e
 
 ### Modifying method arguments
 
-With inlined advices, using the `@Advice.Argument` annotation on method parameter with `readOnly = false`
-allows modifying instrumented method arguments.
-
-When using non-inlined advices, reading the argument values is still done with `@Advice.Argument`
-annotated parameters, however modifying the values is done through the advice method return value
-and `@Advice.AssignReturned.ToArguments` annotation:
+Use `@Advice.Argument` to read method arguments. To modify them, return the replacement value from
+advice and use `@Advice.AssignReturned.ToArguments`:
 
 ```java
 @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
@@ -323,12 +313,8 @@ It is possible to modify multiple arguments at once by using an array, see usage
 
 ### Modifying method return value
 
-With inlined advices, using the `@Advice.Return` annotation on method parameter with `readOnly = false`
-allows modifying instrumented method return value on exit advice.
-
-When using non-inlined advices, reading the original return value is still done with the `@Advice.Return`
-annotated parameter, however modifying the value is done through the advice method return value
-and `@Advice.AssignReturned.ToReturned`.
+Use `@Advice.Return` to read the original return value. To modify it, return the replacement value
+from exit advice and use `@Advice.AssignReturned.ToReturned`:
 
 ```java
 @Advice.OnMethodExit(suppress = Throwable.class, inline = false)
@@ -340,12 +326,8 @@ public static Object onExit(@Advice.Return Object returnValue) {
 
 ### Writing to internal class fields
 
-With inlined advices, using the `@Advice.FieldValue(value = "fieldName", readOnly = false)` annotation
-on advice method parameters allows modifying the `fieldName` field of the instrumented class.
-
-When using non-inlined advices, reading the original field value is still done with the `@Advice.FieldValue`
-annotated parameter, however modifying the value is done through the advice method return value
-and `@Advice.AssignReturned.ToFields` annotation.
+Use `@Advice.FieldValue` to read an internal field. To modify it, return the replacement value from
+advice and use `@Advice.AssignReturned.ToFields`:
 
 ```java
 @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
@@ -357,6 +339,9 @@ public static Object onEnter(@Advice.FieldValue("fieldName") Object originalFiel
 
 It is possible to modify multiple fields at once by using an array, see usages of
 `@Advice.AssignReturned.ToFields` for detailed examples.
+
+Only `internal-class-loader` and `internal-lambda` may use inlined advice with `readOnly = false` on
+`@Advice.Argument`, `@Advice.Return`, or `@Advice.FieldValue`.
 
 [suppress]: https://opentelemetry.io/docs/zero-code/java/agent/disable/#suppressing-specific-agent-instrumentation
 
@@ -370,30 +355,39 @@ Prefer `VirtualField` over an external weak-key cache, `WeakHashMap`, or identit
 when:
 
 - the key is a third-party object instance such as a request, message, task, callback, or connection;
-- the value is instrumentation state associated with that exact instance; and
-- the state should live no longer than the carrier object.
+- the value is instrumentation state associated with that exact instance;
+- the state should live no longer than the carrier object; and
+- fallback storage is safe for the value, as described below.
 
 Weak references and caches still have other uses. For example, a cache of metadata derived from a
 `Class` or `ClassLoader` is memoization rather than state attached to an individual library object,
 and a weak interning pool can canonicalize equal value objects without retaining them.
 
-Outside an advice method, look up the virtual field once and store its handle in a field:
+On production paths that can run repeatedly, resolve the virtual field once and reuse the handle.
+Runtime lookup uses reflection. A `static final` field, including one on a non-inlined advice
+class, can retain the handle:
 
 ```java
 private static final VirtualField<Runnable, Context> RUNNABLE_CONTEXT =
     VirtualField.find(Runnable.class, Context.class);
 ```
 
-The first argument is the carrier type and the second is the attached value type. In normal
-javaagent instrumentation, both should be class literals so muzzle can discover and register the
-mapping. Bytecode transformation rewrites calls with class-literal arguments in inlined `@Advice`
-methods. Lookups made outside advice execute at runtime and should be cached.
-A rare lookup that resolves carrier types at runtime must run outside advice in an `@NoMuzzle`
-method. The instrumentation module must implement `ExperimentalInstrumentationModule` and override
-`registerVirtualFields(...)` to register every possible carrier/value pair. The `(carrier class,
-value class)` pair identifies the virtual field across instrumentations, so use a dedicated holder
+An existing holder that retains the handle, such as a static `MessagingTelemetryCarrier`, does
+not need a second cache.
+
+Inlined advice is not exempt; do not rely on the deprecated inline rewrite of
+`VirtualField.find(...)`. Inlined advice runs in the instrumented class, so the helper that
+provides the cached handle and the member the advice references must be accessible from that class.
+
+In normal javaagent instrumentation, use class literals for the carrier and attached value types
+and a string literal for the optional field name so Muzzle can discover and register the mapping.
+Those three components identify the virtual field across instrumentations. Use a dedicated holder
 class when common value types such as `Object`, `Boolean`, `String`, or `Map` could give unrelated
-state the same pair.
+state the same field identity.
+
+A rare lookup that resolves carrier types at runtime must run outside advice in an `@NoMuzzle`
+method. The instrumentation module must implement `ExperimentalInstrumentationModule` and
+override `registerVirtualFields(...)` to register every possible mapping.
 
 When a shared bootstrap or common helper cannot name the library carrier type, keep the
 `VirtualField` lookup with the instrumentation-specific caller. Pass the typed handle, or a small
@@ -409,17 +403,17 @@ public static <T> void attachContext(
 Do not generalize this pattern with `VirtualField.find(Object.class, ...)`. The caller should select
 the narrow class or interface that identifies the library objects that can carry the state.
 
-Inside an inlined `@Advice` method, call `VirtualField.find(...)` directly where the virtual field
-is used. The call is rewritten during bytecode transformation and does not need to be cached. A
-non-inlined advice method (`inline = false`) must not call `VirtualField.find(...)` because the call
-is not rewritten. For non-inlined advice, put the handle in a `static final` field on a non-advice
-helper or singleton and reference that handle from the advice method. Use the same caching pattern
-for other lookups outside advice.
-
 The javaagent normally injects field-backed storage into eligible carrier implementations. It falls
-back to a weak-key, strong-value map when field injection is unavailable. Avoid storing a value that
-strongly references its carrier because that object graph can retain the weak key through the
-fallback value. If such a back-reference is required, make that reference weak.
+back to a weak-key, strong-value map when field injection is disabled or unavailable. A value that
+strongly references its carrier, directly or indirectly, keeps the weak key alive, so garbage
+collection cannot remove the entry. Store such a value only if every supported terminal path clears
+it with `field.set(carrier, null)` or breaks the reference path.
+
+Trace concrete paths from the value to its carrier, including mutable holders that other
+instrumentation writes to later. For example, with span suppression set to `none`, a stored
+`Context` can reach its Undertow exchange through a response saved in servlet async state. If
+cleanup cannot be guaranteed, store detached data, use a weak back-reference if the state remains
+valid after the reference is cleared, or keep the state in storage owned by the carrier.
 
 `VirtualField` follows object identity. Clear state with `field.set(carrier, null)` once it has been
 consumed or when an operation fails. Garbage collection is not enough for pooled or reused carriers:
@@ -431,7 +425,7 @@ read-modify-write operation. Attached state that can be updated concurrently mus
 required synchronization or atomic operations.
 
 Use of `VirtualField` requires the `muzzle-generation` Gradle plugin. Without it, the mapping is not
-registered and the javaagent cannot install or rewrite the field implementation.
+registered and the javaagent cannot install the virtual field implementation.
 
 ## Avoid using @Advice.Origin Method
 

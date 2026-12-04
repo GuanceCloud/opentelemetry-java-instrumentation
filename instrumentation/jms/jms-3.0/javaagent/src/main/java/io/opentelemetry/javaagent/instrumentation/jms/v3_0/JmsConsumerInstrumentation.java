@@ -34,8 +34,10 @@ import net.bytebuddy.matcher.ElementMatcher;
  * and DUPS_OK_ACKNOWLEDGE: there a failed conversion must leave the message to be delivered again,
  * and once {@code receive()} has returned it is already acknowledged.
  *
- * <p>Durable and shared subscription names are not recorded for the simplified API: {@link
- * JmsSubscriptionNames} keys on {@code MessageConsumer}, and a {@code JMSConsumer} is not one.
+ * <p>Durable and shared subscription names are recorded without referring to any JMS 2.0 type:
+ * providers create a {@code JMSConsumer} through the classic {@code Session} methods that {@code
+ * JmsSessionInstrumentation} already instruments, and delegate its receive methods to the resulting
+ * {@code MessageConsumer}, whose advice attaches the name to the received message.
  */
 class JmsConsumerInstrumentation implements TypeInstrumentation {
 
@@ -74,7 +76,7 @@ class JmsConsumerInstrumentation implements TypeInstrumentation {
       this.timer = timer;
     }
 
-    public static AdviceScope enter() {
+    public static AdviceScope start() {
       // deliberately keyed on MessageConsumer, not JMSConsumer: providers typically implement
       // JMSConsumer.receive by delegating to a MessageConsumer, and sharing the key means the
       // outermost receive wins and exactly one receive span is emitted
@@ -85,7 +87,7 @@ class JmsConsumerInstrumentation implements TypeInstrumentation {
       return new AdviceScope(callDepth, Timer.start());
     }
 
-    public void exit(@Nullable Message message) {
+    public void end(@Nullable Message message) {
       if (callDepth.decrementAndGet() > 0 || timer == null) {
         return;
       }
@@ -95,7 +97,8 @@ class JmsConsumerInstrumentation implements TypeInstrumentation {
       }
 
       MessageWithDestination request =
-          MessageWithDestination.create(JakartaMessageAdapter.create(message), null, null);
+          MessageWithDestination.create(
+              JakartaMessageAdapter.create(message), null, JmsSubscriptionNames.get(message));
 
       createReceiveSpan(consumerReceiveInstrumenter(), request, timer, null);
     }
@@ -106,13 +109,13 @@ class JmsConsumerInstrumentation implements TypeInstrumentation {
 
     @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
     public static AdviceScope onEnter() {
-      return AdviceScope.enter();
+      return AdviceScope.start();
     }
 
     @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
     public static void stopSpan(
         @Advice.Enter AdviceScope adviceScope, @Advice.Return @Nullable Message message) {
-      adviceScope.exit(message);
+      adviceScope.end(message);
     }
   }
 }

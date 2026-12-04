@@ -54,8 +54,8 @@ import java.util.concurrent.Executor;
  */
 public class OpenTelemetryConnection implements Connection {
 
-  private static final boolean hasJdbc43 = hasJdbc43();
-  private static final boolean hasJdbc45 = hasJdbc45();
+  private static final boolean HAS_JDBC43 = hasJdbc43();
+  private static final boolean HAS_JDBC45 = hasJdbc45();
   protected final Connection delegate;
   private final DbInfo dbInfo;
   protected final Instrumenter<DbRequest, Void> statementInstrumenter;
@@ -70,7 +70,7 @@ public class OpenTelemetryConnection implements Connection {
       Instrumenter<DbRequest, Void> transactionInstrumenter,
       boolean captureQueryParameters,
       SqlCommenter sqlCommenter) {
-    if (hasJdbc45) {
+    if (HAS_JDBC45) {
       return new OpenTelemetryConnectionJdbc45(
           delegate,
           dbInfo,
@@ -79,7 +79,7 @@ public class OpenTelemetryConnection implements Connection {
           captureQueryParameters,
           sqlCommenter);
     }
-    if (hasJdbc43) {
+    if (HAS_JDBC43) {
       return new OpenTelemetryConnectionJdbc43(
           delegate,
           dbInfo,
@@ -454,12 +454,15 @@ public class OpenTelemetryConnection implements Connection {
 
   @Override
   public <T> T unwrap(Class<T> iface) throws SQLException {
+    if (iface.isInstance(this)) {
+      return iface.cast(this);
+    }
     return delegate.unwrap(iface);
   }
 
   @Override
   public boolean isWrapperFor(Class<?> iface) throws SQLException {
-    return delegate.isWrapperFor(iface);
+    return iface.isInstance(this) || delegate.isWrapperFor(iface);
   }
 
   // visible for testing

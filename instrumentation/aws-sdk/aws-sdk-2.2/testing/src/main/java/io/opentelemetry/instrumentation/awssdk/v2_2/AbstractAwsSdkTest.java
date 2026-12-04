@@ -14,8 +14,6 @@ public abstract class AbstractAwsSdkTest {
 
   protected abstract InstrumentationExtension getTesting();
 
-  // Plain library fixtures enable capture through the builder. Agent fixtures use the property.
-  // Library-autoconfigure fixtures override this method because they also use the property.
   protected boolean captureExperimentalSpanAttributes() {
     return getTesting() instanceof AgentInstrumentationExtension
         ? EXPERIMENTAL_ATTRIBUTES

@@ -12,7 +12,6 @@ import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
-import io.opentelemetry.instrumentation.api.incubator.semconv.util.ClassAndMethod;
 import io.opentelemetry.javaagent.bootstrap.CallDepth;
 import io.opentelemetry.javaagent.bootstrap.rmi.ThreadLocalContext;
 import io.opentelemetry.javaagent.extension.instrumentation.TypeInstrumentation;
@@ -59,7 +58,7 @@ public class ServerInstrumentation implements TypeInstrumentation {
         this.scope = scope;
       }
 
-      public static AdviceScope enter(
+      public static AdviceScope start(
           CallDepth callDepth, RmiBasedExporter rmiExporter, RemoteInvocation remoteInvocation) {
         if (callDepth.getAndIncrement() > 0) {
           return new AdviceScope(callDepth, null, null, null);
@@ -70,10 +69,8 @@ public class ServerInstrumentation implements TypeInstrumentation {
           return new AdviceScope(callDepth, null, null, null);
         }
 
-        Class<?> serverClass = rmiExporter.getService().getClass();
         SpringRmiServerRequest request =
             new SpringRmiServerRequest(
-                ClassAndMethod.create(serverClass, remoteInvocation.getMethodName()),
                 rmiExporter.getServiceInterface(),
                 remoteInvocation.getMethodName(),
                 remoteInvocation.getParameterTypes());
@@ -86,12 +83,12 @@ public class ServerInstrumentation implements TypeInstrumentation {
         return new AdviceScope(callDepth, request, context, context.makeCurrent());
       }
 
-      public void exit(@Nullable Throwable throwable) {
+      public void end(@Nullable Throwable throwable) {
         if (callDepth.decrementAndGet() > 0 || scope == null) {
           return;
         }
         scope.close();
-        // scope non-null implies context and request are both non-null (see enter method above)
+        // scope non-null implies context and request are both non-null (see start method above)
         serverInstrumenter().end(requireNonNull(context), requireNonNull(request), null, throwable);
       }
     }
@@ -100,7 +97,7 @@ public class ServerInstrumentation implements TypeInstrumentation {
     @Advice.OnMethodEnter(suppress = Throwable.class, inline = false)
     public static AdviceScope onEnter(
         @Advice.This RmiBasedExporter thisObject, @Advice.Argument(0) RemoteInvocation remoteInv) {
-      return AdviceScope.enter(CallDepth.forClass(RmiBasedExporter.class), thisObject, remoteInv);
+      return AdviceScope.start(CallDepth.forClass(RmiBasedExporter.class), thisObject, remoteInv);
     }
 
     @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class, inline = false)
@@ -108,7 +105,7 @@ public class ServerInstrumentation implements TypeInstrumentation {
         @Advice.Thrown @Nullable Throwable throwable,
         @Advice.Enter @Nullable AdviceScope adviceScope) {
       if (adviceScope != null) {
-        adviceScope.exit(throwable);
+        adviceScope.end(throwable);
       }
     }
   }

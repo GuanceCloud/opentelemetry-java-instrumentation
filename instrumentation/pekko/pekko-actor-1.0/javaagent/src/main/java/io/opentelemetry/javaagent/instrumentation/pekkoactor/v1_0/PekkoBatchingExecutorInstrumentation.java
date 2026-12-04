@@ -5,10 +5,10 @@
 
 package io.opentelemetry.javaagent.instrumentation.pekkoactor.v1_0;
 
+import static io.opentelemetry.javaagent.extension.matcher.AgentElementMatchers.hasClassesNamed;
 import static io.opentelemetry.javaagent.extension.matcher.AgentElementMatchers.hasSuperType;
 import static io.opentelemetry.javaagent.instrumentation.pekkoactor.v1_0.VirtualFields.RUNNABLE_PROPAGATED_CONTEXT;
 import static net.bytebuddy.matcher.ElementMatchers.named;
-import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
 import io.opentelemetry.context.Context;
@@ -36,6 +36,11 @@ import net.bytebuddy.matcher.ElementMatcher;
 class PekkoBatchingExecutorInstrumentation implements TypeInstrumentation {
 
   @Override
+  public ElementMatcher<ClassLoader> classLoaderOptimization() {
+    return hasClassesNamed("org.apache.pekko.dispatch.BatchingExecutor");
+  }
+
+  @Override
   public ElementMatcher<TypeDescription> typeMatcher() {
     // scala 2 gives the implementing class a forwarder for the method declared on the trait, scala
     // 3 leaves it on the interface, so both need to be matched
@@ -45,7 +50,7 @@ class PekkoBatchingExecutorInstrumentation implements TypeInstrumentation {
   @Override
   public void transform(TypeTransformer transformer) {
     transformer.applyAdviceToMethod(
-        named("execute").and(takesArguments(1)).and(takesArgument(0, Runnable.class)),
+        named("execute").and(takesArguments(Runnable.class)),
         getClass().getName() + "$ExecuteAdvice");
   }
 

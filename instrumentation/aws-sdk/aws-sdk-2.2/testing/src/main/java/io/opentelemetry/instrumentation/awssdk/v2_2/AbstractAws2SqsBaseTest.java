@@ -10,6 +10,7 @@ import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.equal
 import static io.opentelemetry.sdk.testing.assertj.OpenTelemetryAssertions.satisfies;
 import static io.opentelemetry.semconv.HttpAttributes.HTTP_REQUEST_METHOD;
 import static io.opentelemetry.semconv.HttpAttributes.HTTP_RESPONSE_STATUS_CODE;
+import static io.opentelemetry.semconv.RpcAttributes.RPC_METHOD;
 import static io.opentelemetry.semconv.ServerAttributes.SERVER_ADDRESS;
 import static io.opentelemetry.semconv.ServerAttributes.SERVER_PORT;
 import static io.opentelemetry.semconv.UrlAttributes.URL_FULL;
@@ -20,15 +21,11 @@ import static io.opentelemetry.semconv.incubating.MessagingIncubatingAttributes.
 import static io.opentelemetry.semconv.incubating.MessagingIncubatingAttributes.MESSAGING_MESSAGE_ID;
 import static io.opentelemetry.semconv.incubating.MessagingIncubatingAttributes.MESSAGING_OPERATION_NAME;
 import static io.opentelemetry.semconv.incubating.MessagingIncubatingAttributes.MESSAGING_OPERATION_TYPE;
-import static io.opentelemetry.semconv.incubating.MessagingIncubatingAttributes.MESSAGING_SYSTEM;
-import static io.opentelemetry.semconv.incubating.MessagingIncubatingAttributes.MessagingSystemIncubatingValues.AWS_SQS;
-import static io.opentelemetry.semconv.incubating.RpcIncubatingAttributes.RPC_METHOD;
 import static io.opentelemetry.semconv.incubating.RpcIncubatingAttributes.RPC_SERVICE;
 import static io.opentelemetry.semconv.incubating.RpcIncubatingAttributes.RPC_SYSTEM;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.opentelemetry.api.trace.SpanKind;
-import io.opentelemetry.instrumentation.testing.junit.AgentInstrumentationExtension;
 import io.opentelemetry.sdk.testing.assertj.SpanDataAssert;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import java.net.URI;
@@ -41,7 +38,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInstance;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
@@ -61,31 +57,27 @@ import software.amazon.awssdk.services.sqs.model.SendMessageBatchRequestEntry;
 import software.amazon.awssdk.services.sqs.model.SendMessageRequest;
 
 @SuppressWarnings("deprecation") // using deprecated semconv
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public abstract class AbstractAws2SqsBaseTest extends AbstractAwsSdkTest {
   protected static final StaticCredentialsProvider CREDENTIALS_PROVIDER =
       StaticCredentialsProvider.create(
           AwsBasicCredentials.create("my-access-key", "my-secret-key"));
-  protected int sqsPort;
-  protected SQSRestServer sqs;
-  protected String queueUrl;
+  protected static int sqsPort;
+  private static SQSRestServer sqs;
+  protected static String queueUrl;
 
-  protected ReceiveMessageRequest receiveMessageRequest;
+  protected static ReceiveMessageRequest receiveMessageRequest;
 
-  protected ReceiveMessageRequest receiveMessageBatchRequest;
+  protected static ReceiveMessageRequest receiveMessageBatchRequest;
 
-  protected CreateQueueRequest createQueueRequest =
+  protected static SendMessageRequest sendMessageRequest;
+
+  protected static SendMessageBatchRequest sendMessageBatchRequest;
+
+  protected final CreateQueueRequest createQueueRequest =
       CreateQueueRequest.builder().queueName("testSdkSqs").build();
 
-  protected SendMessageRequest sendMessageRequest;
-
-  protected SendMessageBatchRequest sendMessageBatchRequest;
-
   protected boolean receiveTelemetryEnabled() {
-    return getTesting() instanceof AgentInstrumentationExtension
-        ? Boolean.getBoolean(
-            "otel.instrumentation.common.messaging.experimental.receive-telemetry.enabled")
-        : Boolean.getBoolean("test.messagingReceiveTelemetryEnabled");
+    return Boolean.getBoolean("test.messagingReceiveTelemetryEnabled");
   }
 
   protected abstract SqsClient configureSqsClient(SqsClient sqsClient);
@@ -144,7 +136,8 @@ public abstract class AbstractAws2SqsBaseTest extends AbstractAwsSdkTest {
   }
 
   @BeforeAll
-  void setUp() {
+  static void setUp() {
+    sqs = null;
     sqs = SQSRestServerBuilder.withPort(0).withInterface("localhost").start();
     Http.ServerBinding server = sqs.waitUntilStarted();
     sqsPort = server.localAddress().getPort();
@@ -176,9 +169,13 @@ public abstract class AbstractAws2SqsBaseTest extends AbstractAwsSdkTest {
   }
 
   @AfterAll
-  void cleanUp() {
-    if (sqs != null) {
-      sqs.stopAndWait();
+  static void cleanUp() {
+    try {
+      if (sqs != null) {
+        sqs.stopAndWait();
+      }
+    } finally {
+      sqs = null;
     }
   }
 
@@ -290,21 +287,19 @@ public abstract class AbstractAws2SqsBaseTest extends AbstractAwsSdkTest {
             satisfies(URL_FULL, val -> val.startsWith("http://localhost:" + sqsPort)),
             equalTo(SERVER_ADDRESS, "localhost"),
             equalTo(SERVER_PORT, sqsPort),
-            equalTo(MESSAGING_SYSTEM, AWS_SQS),
+            equalTo(stringKey("messaging.system.name"), "aws.sqs"),
             equalTo(MESSAGING_DESTINATION_NAME, "testSdkSqs"),
             equalTo(MESSAGING_OPERATION_NAME, "process"),
             equalTo(MESSAGING_OPERATION_TYPE, "process"),
             satisfies(MESSAGING_MESSAGE_ID, val -> val.isInstanceOf(String.class)));
 
     // the creation context is linked even when it is also this span's parent
-    span.hasLinksSatisfying(
-        links ->
-            assertThat(links)
-                .singleElement()
-                .satisfies(
-                    link ->
-                        assertThat(link.getSpanContext().getSpanId())
-                            .isEqualTo(creationContext.getSpanId())));
+    span.hasLinksSatisfying(links ->
+        assertThat(links)
+            .singleElement()
+            .satisfies(link ->
+                assertThat(link.getSpanContext().getSpanId())
+                    .isEqualTo(creationContext.getSpanId())));
     return span;
   }
 
@@ -336,7 +331,7 @@ public abstract class AbstractAws2SqsBaseTest extends AbstractAwsSdkTest {
             satisfies(URL_FULL, val -> val.startsWith("http://localhost:" + sqsPort)),
             equalTo(SERVER_ADDRESS, "localhost"),
             equalTo(SERVER_PORT, sqsPort),
-            equalTo(MESSAGING_SYSTEM, AWS_SQS),
+            equalTo(stringKey("messaging.system.name"), "aws.sqs"),
             equalTo(MESSAGING_DESTINATION_NAME, "testSdkSqs"),
             equalTo(MESSAGING_OPERATION_NAME, "send"),
             equalTo(MESSAGING_OPERATION_TYPE, "send"),
